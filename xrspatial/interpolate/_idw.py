@@ -16,7 +16,7 @@ from xrspatial.utils import (
     ngjit,
 )
 
-from ._validation import extract_grid_coords, validate_points
+from ._validation import _build_output_attrs, extract_grid_coords, validate_points
 
 try:
     import cupy
@@ -335,5 +335,5 @@ def idw(x, y, z, template, power=2.0, k=None,
         out, name=name,
         coords=template.coords,
         dims=template.dims,
-        attrs=template.attrs,
+        attrs=_build_output_attrs(template.attrs, fill_value),
     )

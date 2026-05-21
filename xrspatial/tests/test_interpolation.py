@@ -628,3 +628,152 @@ class TestSplineMemoryGuard:
         # N=500 -> kernel_bytes = 4 * 500**2 * 8 = 8 MB > 1*0.8 MB.
         with pytest.raises(MemoryError, match='kernel block K'):
             _check_spline_memory(n_points=500, grid_pixels=100)
+
+
+# ===================================================================
+# Metadata propagation tests
+# ===================================================================
+
+class TestMetadataPropagation:
+    """Verify attrs / coords / dims propagation across interpolators.
+
+    The template is a grid donor: spatial-reference attrs (``crs``,
+    ``res``, ``transform``) must survive to the output, but the
+    template's nodata sentinel must NOT leak onto the float64
+    interpolation surface where it no longer represents the actual
+    sentinel value.
+    """
+
+    @staticmethod
+    def _georef_template():
+        """Template with integer-style nodata sentinel and spatial-ref attrs."""
+        template = _make_template([0.0, 1.0, 2.0], [0.0, 1.0, 2.0])
+        template.attrs = {
+            'res': (1.0, 1.0),
+            'crs': 'EPSG:32633',
+            'transform': (1.0, 0.0, 0.0, 0.0, 1.0, 0.0),
+            'nodatavals': (-9999,),
+            '_FillValue': -9999,
+            'nodata': -9999,
+        }
+        return template
+
+    @staticmethod
+    def _grid_points_simple():
+        x = np.array([0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0])
+        y = np.array([0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0])
+        z = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0])
+        return x, y, z
+
+    # --- idw ---
+
+    def test_idw_preserves_spatial_ref_attrs(self):
+        x, y, z = self._grid_points_simple()
+        template = self._georef_template()
+        result = idw(x, y, z, template)
+        assert result.attrs['crs'] == 'EPSG:32633'
+        assert result.attrs['res'] == (1.0, 1.0)
+        assert result.attrs['transform'] == (1.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+
+    def test_idw_default_fill_strips_template_nodata(self):
+        """Default fill_value=NaN: template's -9999 sentinel must not leak."""
+        x, y, z = self._grid_points_simple()
+        template = self._georef_template()
+        result = idw(x, y, z, template)
+        assert 'nodatavals' not in result.attrs
+        assert '_FillValue' not in result.attrs
+        assert 'nodata' not in result.attrs
+
+    def test_idw_explicit_fill_emits_nodata_triplet(self):
+        x, y, z = self._grid_points_simple()
+        template = _make_template([0.0, 1.0, 2.0], [0.0, 1.0, 2.0])
+        template.attrs = {'crs': 'EPSG:4326'}
+        result = idw(x, y, z, template, fill_value=-1.0)
+        assert result.attrs['nodata'] == -1.0
+        assert result.attrs['_FillValue'] == -1.0
+        assert result.attrs['nodatavals'] == (-1.0,)
+        assert result.attrs['crs'] == 'EPSG:4326'
+
+    def test_idw_dims_and_coords_preserved(self):
+        x, y, z = self._grid_points_simple()
+        template = self._georef_template()
+        result = idw(x, y, z, template)
+        assert result.dims == template.dims
+        np.testing.assert_array_equal(
+            result.coords['x'].values, template.coords['x'].values)
+        np.testing.assert_array_equal(
+            result.coords['y'].values, template.coords['y'].values)
+
+    def test_idw_does_not_mutate_template_attrs(self):
+        """Helper must not alias / mutate the caller's attrs dict."""
+        template = self._georef_template()
+        snapshot = dict(template.attrs)
+        idw([0.5], [0.5], [1.0], template, fill_value=-1.0)
+        assert template.attrs == snapshot
+
+    @dask_array_available
+    def test_idw_dask_attrs_match_numpy(self):
+        x, y, z = self._grid_points_simple()
+        np_template = self._georef_template()
+        da_template = self._georef_template()
+        da_template.data = __import__('dask.array', fromlist=['from_array'])\
+            .from_array(da_template.data, chunks=(2, 2))
+        np_result = idw(x, y, z, np_template, fill_value=-1.0)
+        da_result = idw(x, y, z, da_template, fill_value=-1.0)
+        assert np_result.attrs == da_result.attrs
+
+    # --- kriging ---
+
+    def test_kriging_preserves_spatial_ref_attrs(self):
+        x = np.array([0.0, 1.0, 2.0, 3.0])
+        y = np.array([0.0, 0.0, 1.0, 1.0])
+        z = np.array([1.0, 2.0, 3.0, 4.0])
+        template = self._georef_template()
+        result = kriging(x, y, z, template)
+        assert result.attrs['crs'] == 'EPSG:32633'
+        assert result.attrs['res'] == (1.0, 1.0)
+
+    def test_kriging_strips_template_nodata(self):
+        x = np.array([0.0, 1.0, 2.0, 3.0])
+        y = np.array([0.0, 0.0, 1.0, 1.0])
+        z = np.array([1.0, 2.0, 3.0, 4.0])
+        template = self._georef_template()
+        result = kriging(x, y, z, template)
+        assert 'nodatavals' not in result.attrs
+        assert '_FillValue' not in result.attrs
+
+    def test_kriging_variance_attrs_match_prediction(self):
+        x = np.array([0.0, 1.0, 2.0, 3.0])
+        y = np.array([0.0, 0.0, 1.0, 1.0])
+        z = np.array([1.0, 2.0, 3.0, 4.0])
+        template = self._georef_template()
+        pred, var = kriging(x, y, z, template, return_variance=True)
+        assert var.attrs == pred.attrs
+        assert var.name == 'kriging_variance'
+
+    # --- spline ---
+
+    def test_spline_preserves_spatial_ref_attrs(self):
+        x, y, z = self._grid_points_simple()
+        template = self._georef_template()
+        result = spline(x, y, z, template)
+        assert result.attrs['crs'] == 'EPSG:32633'
+        assert result.attrs['res'] == (1.0, 1.0)
+
+    def test_spline_strips_template_nodata(self):
+        x, y, z = self._grid_points_simple()
+        template = self._georef_template()
+        result = spline(x, y, z, template)
+        assert 'nodatavals' not in result.attrs
+        assert '_FillValue' not in result.attrs
+        assert 'nodata' not in result.attrs
+
+    def test_spline_dims_and_coords_preserved(self):
+        x, y, z = self._grid_points_simple()
+        template = self._georef_template()
+        result = spline(x, y, z, template)
+        assert result.dims == template.dims
+        np.testing.assert_array_equal(
+            result.coords['x'].values, template.coords['x'].values)
+        np.testing.assert_array_equal(
+            result.coords['y'].values, template.coords['y'].values)
