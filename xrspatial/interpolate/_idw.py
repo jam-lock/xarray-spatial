@@ -46,23 +46,30 @@ def _idw_cpu_allpoints(x_pts, y_pts, z_pts, n_pts,
             gy = y_grid[i]
             w_sum = 0.0
             wz_sum = 0.0
-            exact = False
-            exact_val = 0.0
+            # When one or more input points coincide with the grid cell
+            # (d2 == 0), the IDW weight 1/d^power is infinite.  The limit
+            # of IDW as the cell is approached from all directions is the
+            # mean of the coincident points' z values.  We track the sum
+            # and count of coincident matches and average them, so the
+            # all-points path agrees with the k-nearest path on duplicate
+            # input points.
+            exact_sum = 0.0
+            exact_count = 0
 
             for p in range(n_pts):
                 dx = gx - x_pts[p]
                 dy = gy - y_pts[p]
                 d2 = dx * dx + dy * dy
                 if d2 == 0.0:
-                    exact = True
-                    exact_val = z_pts[p]
-                    break
+                    exact_sum += z_pts[p]
+                    exact_count += 1
+                    continue
                 w = 1.0 / (d2 ** (power * 0.5))
                 w_sum += w
                 wz_sum += w * z_pts[p]
 
-            if exact:
-                out[i, j] = exact_val
+            if exact_count > 0:
+                out[i, j] = exact_sum / exact_count
             elif w_sum > 0.0:
                 out[i, j] = wz_sum / w_sum
             else:
@@ -130,23 +137,25 @@ def _idw_cuda_kernel(x_pts, y_pts, z_pts, n_pts,
         gy = y_grid[i]
         w_sum = 0.0
         wz_sum = 0.0
-        exact = False
-        exact_val = 0.0
+        # See _idw_cpu_allpoints: coincident input points (d2 == 0) are
+        # averaged so all-points and k-nearest paths agree on duplicates.
+        exact_sum = 0.0
+        exact_count = 0
 
         for p in range(n_pts):
             dx = gx - x_pts[p]
             dy = gy - y_pts[p]
             d2 = dx * dx + dy * dy
             if d2 == 0.0:
-                exact = True
-                exact_val = z_pts[p]
-                break
+                exact_sum += z_pts[p]
+                exact_count += 1
+                continue
             w = 1.0 / (d2 ** (power * 0.5))
             w_sum += w
             wz_sum += w * z_pts[p]
 
-        if exact:
-            out[i, j] = exact_val
+        if exact_count > 0:
+            out[i, j] = exact_sum / exact_count
         elif w_sum > 0.0:
             out[i, j] = wz_sum / w_sum
         else:

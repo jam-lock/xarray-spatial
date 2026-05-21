@@ -132,6 +132,35 @@ class TestIDW:
         np.testing.assert_array_equal(result.coords['x'].values,
                                       template.coords['x'].values)
 
+    def test_duplicate_points_average_across_backends(self):
+        """Coincident input points are averaged in both all-points and
+        k-nearest paths.
+
+        Regression test: the all-points (numba/cuda) kernel used to break
+        on the first ``d2 == 0`` match and return that point's z, while
+        the k-nearest (scipy.cKDTree) path averaged all coincident
+        matches.  Both paths now average, so they agree on duplicates.
+        """
+        x = np.array([0.0, 0.0, 1.0])
+        y = np.array([0.0, 0.0, 0.0])
+        z = np.array([10.0, 20.0, 30.0])
+
+        template = _make_template([0.0], [0.0, 0.5, 1.0])
+
+        # At (0, 0): two coincident inputs with z=10, z=20 -> mean=15.
+        # At (0.5, 0): no coincident input, normal IDW.
+        # At (1, 0): coincident with the third input, z=30.
+        all_points = idw(x, y, z, template, power=2.0).values
+        k_nearest = idw(x, y, z, template, power=2.0, k=3).values
+
+        np.testing.assert_allclose(all_points[0, 0], 15.0)
+        np.testing.assert_allclose(k_nearest[0, 0], 15.0)
+        np.testing.assert_allclose(all_points[0, 2], 30.0)
+        np.testing.assert_allclose(k_nearest[0, 2], 30.0)
+        # Both paths should also match on the non-coincident grid point.
+        np.testing.assert_allclose(
+            all_points[0, 1], k_nearest[0, 1], rtol=1e-10)
+
     @dask_array_available
     def test_dask_matches_numpy(self):
         x, y, z = _grid_points()
