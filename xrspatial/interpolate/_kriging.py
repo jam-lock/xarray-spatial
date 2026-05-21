@@ -210,33 +210,42 @@ def _kriging_numpy(x_pts, y_pts, z_pts, x_grid, y_grid,
 def _kriging_dask_numpy(x_pts, y_pts, z_pts, x_grid, y_grid,
                         vario_func, K_inv, return_variance, template_data):
 
-    def _chunk_pred(block, block_info=None):
-        if block_info is None:
-            return block
-        loc = block_info[0]['array-location']
-        y_sl = y_grid[loc[0][0]:loc[0][1]]
-        x_sl = x_grid[loc[1][0]:loc[1][1]]
-        pred, _ = _kriging_predict(x_pts, y_pts, z_pts, x_sl, y_sl,
-                                   vario_func, K_inv, False)
-        return pred
-
-    prediction = da.map_blocks(_chunk_pred, template_data, dtype=np.float64)
-
-    variance = None
-    if return_variance:
-        def _chunk_var(block, block_info=None):
+    if not return_variance:
+        # Prediction-only path: one map_blocks task per chunk.
+        def _chunk_pred(block, block_info=None):
             if block_info is None:
                 return block
             loc = block_info[0]['array-location']
             y_sl = y_grid[loc[0][0]:loc[0][1]]
             x_sl = x_grid[loc[1][0]:loc[1][1]]
-            _, var = _kriging_predict(x_pts, y_pts, z_pts, x_sl, y_sl,
+            pred, _ = _kriging_predict(x_pts, y_pts, z_pts, x_sl, y_sl,
+                                       vario_func, K_inv, False)
+            return pred
+
+        prediction = da.map_blocks(_chunk_pred, template_data,
+                                   dtype=np.float64)
+        return prediction, None
+
+    # Prediction + variance: build both in one map_blocks call so the
+    # per-chunk distance / k0 / w arithmetic runs once instead of twice.
+    # _kriging_predict returns both together, so we stack the outputs
+    # along a new leading axis of size 2 and slice into views afterwards.
+    def _chunk_both(block, block_info=None):
+        if block_info is None:
+            return np.stack([block, block], axis=0)
+        loc = block_info[0]['array-location']
+        y_sl = y_grid[loc[0][0]:loc[0][1]]
+        x_sl = x_grid[loc[1][0]:loc[1][1]]
+        pred, var = _kriging_predict(x_pts, y_pts, z_pts, x_sl, y_sl,
                                      vario_func, K_inv, True)
-            return var
+        return np.stack([pred, var], axis=0)
 
-        variance = da.map_blocks(_chunk_var, template_data, dtype=np.float64)
-
-    return prediction, variance
+    combined = da.map_blocks(
+        _chunk_both, template_data, dtype=np.float64,
+        new_axis=0,
+        chunks=((2,),) + template_data.chunks,
+    )
+    return combined[0], combined[1]
 
 
 # ---------------------------------------------------------------------------
@@ -297,39 +306,43 @@ def _kriging_cupy(x_pts, y_pts, z_pts, x_grid, y_grid,
 def _kriging_dask_cupy(x_pts, y_pts, z_pts, x_grid, y_grid,
                        vario_func, K_inv, return_variance, template_data):
 
-    def _chunk_pred(block, block_info=None):
-        if block_info is None:
-            return block
-        loc = block_info[0]['array-location']
-        y_sl = y_grid[loc[0][0]:loc[0][1]]
-        x_sl = x_grid[loc[1][0]:loc[1][1]]
-        pred, _ = _kriging_predict_cupy(x_pts, y_pts, z_pts, x_sl, y_sl,
-                                        vario_func, K_inv, False)
-        return pred
-
-    prediction = da.map_blocks(
-        _chunk_pred, template_data, dtype=np.float64,
-        meta=cupy.array((), dtype=np.float64),
-    )
-
-    variance = None
-    if return_variance:
-        def _chunk_var(block, block_info=None):
+    if not return_variance:
+        def _chunk_pred(block, block_info=None):
             if block_info is None:
                 return block
             loc = block_info[0]['array-location']
             y_sl = y_grid[loc[0][0]:loc[0][1]]
             x_sl = x_grid[loc[1][0]:loc[1][1]]
-            _, var = _kriging_predict_cupy(x_pts, y_pts, z_pts, x_sl, y_sl,
-                                          vario_func, K_inv, True)
-            return var
+            pred, _ = _kriging_predict_cupy(x_pts, y_pts, z_pts, x_sl, y_sl,
+                                            vario_func, K_inv, False)
+            return pred
 
-        variance = da.map_blocks(
-            _chunk_var, template_data, dtype=np.float64,
+        prediction = da.map_blocks(
+            _chunk_pred, template_data, dtype=np.float64,
             meta=cupy.array((), dtype=np.float64),
         )
+        return prediction, None
 
-    return prediction, variance
+    # Prediction + variance: fuse into one map_blocks so the per-chunk
+    # distance / k0 / w arithmetic runs once instead of twice.  Same
+    # rationale as _kriging_dask_numpy above.
+    def _chunk_both(block, block_info=None):
+        if block_info is None:
+            return cupy.stack([block, block], axis=0)
+        loc = block_info[0]['array-location']
+        y_sl = y_grid[loc[0][0]:loc[0][1]]
+        x_sl = x_grid[loc[1][0]:loc[1][1]]
+        pred, var = _kriging_predict_cupy(x_pts, y_pts, z_pts, x_sl, y_sl,
+                                          vario_func, K_inv, True)
+        return cupy.stack([pred, var], axis=0)
+
+    combined = da.map_blocks(
+        _chunk_both, template_data, dtype=np.float64,
+        new_axis=0,
+        chunks=((2,),) + template_data.chunks,
+        meta=cupy.array((), dtype=np.float64),
+    )
+    return combined[0], combined[1]
 
 
 # ---------------------------------------------------------------------------
