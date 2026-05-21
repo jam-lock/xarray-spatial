@@ -99,5 +99,6 @@ xrspatial-examples/
 *.zarr/
 .claude/worktrees/
 .claude/scheduled_tasks.lock
+.worktrees/
 docs/superpowers/
 *.aux.xml
