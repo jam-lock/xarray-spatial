@@ -13,7 +13,7 @@ from xrspatial.utils import (
     _validate_scalar,
 )
 
-from ._validation import extract_grid_coords, validate_points
+from ._validation import _build_output_attrs, extract_grid_coords, validate_points
 
 try:
     import cupy
@@ -474,14 +474,21 @@ def kriging(x, y, z, template, variogram_model='spherical', nlags=15,
 
     if K_inv is None:
         pred = np.full(template.shape, np.nan)
+        out_attrs = _build_output_attrs(template.attrs, np.nan)
         prediction = xr.DataArray(
             pred, name=name,
             coords=template.coords,
             dims=template.dims,
-            attrs=template.attrs,
+            attrs=out_attrs,
         )
         if return_variance:
-            return prediction, prediction.copy()
+            variance = xr.DataArray(
+                pred.copy(), name=f'{name}_variance',
+                coords=template.coords,
+                dims=template.dims,
+                attrs=out_attrs,
+            )
+            return prediction, variance
         return prediction
 
     mapper = ArrayTypeFunctionMapping(
@@ -496,11 +503,13 @@ def kriging(x, y, z, template, variogram_model='spherical', nlags=15,
         vario_func, K_inv, return_variance, template.data,
     )
 
+    out_attrs = _build_output_attrs(template.attrs, np.nan)
+
     prediction = xr.DataArray(
         pred_arr, name=name,
         coords=template.coords,
         dims=template.dims,
-        attrs=template.attrs,
+        attrs=out_attrs,
     )
 
     if return_variance:
@@ -508,7 +517,7 @@ def kriging(x, y, z, template, variogram_model='spherical', nlags=15,
             var_arr, name=f'{name}_variance',
             coords=template.coords,
             dims=template.dims,
-            attrs=template.attrs,
+            attrs=out_attrs,
         )
         return prediction, variance
 

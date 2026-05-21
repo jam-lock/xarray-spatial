@@ -16,7 +16,7 @@ from xrspatial.utils import (
     ngjit,
 )
 
-from ._validation import extract_grid_coords, validate_points
+from ._validation import _build_output_attrs, extract_grid_coords, validate_points
 
 try:
     import cupy
@@ -338,5 +338,5 @@ def spline(x, y, z, template, smoothing=0.0, name='spline'):
         out, name=name,
         coords=template.coords,
         dims=template.dims,
-        attrs=template.attrs,
+        attrs=_build_output_attrs(template.attrs, np.nan),
     )
